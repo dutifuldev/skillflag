@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::bundled;
 use crate::core::errors::{Result, SkillflagError};
 use crate::core::paths::SkillDirRef;
+use crate::embedded::{self, EmbeddedFile};
 
 const BLOCK: usize = 512;
 
@@ -148,17 +149,31 @@ fn collect_disk_entries(skill_dir: &Path, id: &str) -> Result<CollectedEntries> 
     })
 }
 
-fn collect_bundled_entries(id: &str) -> Result<CollectedEntries> {
-    let files = bundled::files_for(id);
+/// A path inside an in-memory skill is plain segments: none empty, `.` or
+/// `..`, so it stays under the skill root.
+fn is_plain_rel_path(rel: &str) -> bool {
+    rel.split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Entries for a skill held in memory as `(path, contents)` files, each
+/// path starting with `<id>/`. Modes are normalized: 0644 for files and 0755
+/// for the skill root and every directory between it and a file.
+fn collect_memory_entries(id: &str, files: &[(&str, &[u8])]) -> Result<CollectedEntries> {
     if files.is_empty() {
         return Err(SkillflagError::new(format!("Skill not found: {id}")));
     }
 
     let mut dir_names: Vec<String> = vec![format!("{id}/")];
     let mut entries: Vec<TarEntry> = Vec::new();
-    for file in &files {
+    for &(path, contents) in files {
         // Intermediate directories between the skill root and the file.
-        let rel = &file.path[id.len() + 1..];
+        let rel = &path[id.len() + 1..];
+        if !is_plain_rel_path(rel) {
+            return Err(SkillflagError::new(format!(
+                "Invalid path in skill: {path}"
+            )));
+        }
         let mut prefix = format!("{id}/");
         for part in rel.split('/').collect::<Vec<_>>().split_last().unwrap().1 {
             prefix.push_str(part);
@@ -168,10 +183,10 @@ fn collect_bundled_entries(id: &str) -> Result<CollectedEntries> {
             }
         }
         entries.push(TarEntry {
-            name: file.path.to_string(),
+            name: path.to_string(),
             is_dir: false,
             mode: 0o644,
-            data: file.contents.as_bytes().to_vec(),
+            data: contents.to_vec(),
         });
     }
 
@@ -191,6 +206,22 @@ fn collect_bundled_entries(id: &str) -> Result<CollectedEntries> {
     })
 }
 
+fn collect_bundled_entries(id: &str) -> Result<CollectedEntries> {
+    let files: Vec<(&str, &[u8])> = bundled::files_for(id)
+        .into_iter()
+        .map(|file| (file.path, file.contents.as_bytes()))
+        .collect();
+    collect_memory_entries(id, &files)
+}
+
+fn collect_embedded_entries(files: &[EmbeddedFile], id: &str) -> Result<CollectedEntries> {
+    let files: Vec<(&str, &[u8])> = embedded::files_for(files, id)
+        .into_iter()
+        .map(|file| (file.path, file.contents))
+        .collect();
+    collect_memory_entries(id, &files)
+}
+
 /// Collect one entry per directory (including the skill root) and one per
 /// regular file, sorted by entry name (byte-wise lexicographic).
 pub fn collect_skill_entries(skill_dir: &SkillDirRef, id: &str) -> Result<CollectedEntries> {
@@ -199,6 +230,10 @@ pub fn collect_skill_entries(skill_dir: &SkillDirRef, id: &str) -> Result<Collec
         SkillDirRef::Bundled(bundled_id) => {
             debug_assert_eq!(bundled_id, id);
             collect_bundled_entries(id)
+        }
+        SkillDirRef::Embedded(files, embedded_id) => {
+            debug_assert_eq!(embedded_id, id);
+            collect_embedded_entries(files, id)
         }
     }
 }
@@ -314,6 +349,16 @@ mod tests {
         let name = "a/".to_string() + &"x".repeat(120);
         let err = write_tar(&[entry(&name, false, 0o644, b"")]).unwrap_err();
         assert!(err.message.starts_with("Tar entry name exceeds 100 bytes:"));
+    }
+
+    #[test]
+    fn in_memory_paths_are_plain_segments() {
+        for rel in ["SKILL.md", "notes/a.txt", ".hidden", "a..b"] {
+            assert!(is_plain_rel_path(rel), "{rel}");
+        }
+        for rel in ["", "/abs", "a//b", "a/", "./a", "a/./b", "..", "a/../b"] {
+            assert!(!is_plain_rel_path(rel), "{rel}");
+        }
     }
 
     #[test]

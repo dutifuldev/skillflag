@@ -3,12 +3,15 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::bundled;
 use crate::core::errors::{Result, SkillflagError};
+use crate::embedded::{self, EmbeddedFile};
 
-/// A skills root: either a directory on disk or the virtual bundled root.
+/// A skills root: a directory on disk, the virtual bundled root, or the
+/// files compiled into the embedding program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillsRoot {
     Dir(PathBuf),
     Bundled,
+    Embedded(&'static [EmbeddedFile]),
 }
 
 /// A resolved skill directory.
@@ -17,6 +20,8 @@ pub enum SkillDirRef {
     Disk(PathBuf),
     /// Skill id inside the bundled root.
     Bundled(String),
+    /// Skill id inside an embedded root, with that root's files.
+    Embedded(&'static [EmbeddedFile], String),
 }
 
 const PRODUCER_SKILLS_ROOTS: [&[&str]; 2] = [&["skills"], &[".agents", "skills"]];
@@ -127,6 +132,10 @@ pub fn list_skill_dirs(root: &SkillsRoot) -> Vec<(String, SkillDirRef)> {
             .into_iter()
             .map(|id| (id.to_string(), SkillDirRef::Bundled(id.to_string())))
             .collect(),
+        SkillsRoot::Embedded(files) => embedded::skill_ids(files)
+            .into_iter()
+            .map(|id| (id.to_string(), SkillDirRef::Embedded(files, id.to_string())))
+            .collect(),
         SkillsRoot::Dir(dir) => {
             let Ok(read_dir) = fs::read_dir(dir) else {
                 return Vec::new();
@@ -167,6 +176,11 @@ pub fn resolve_skill_dir_from_roots(roots: &[SkillsRoot], id: &str) -> Result<Sk
             SkillsRoot::Bundled => {
                 if bundled::has_skill(id) {
                     return Ok(SkillDirRef::Bundled(id.to_string()));
+                }
+            }
+            SkillsRoot::Embedded(files) => {
+                if embedded::has_skill(files, id) {
+                    return Ok(SkillDirRef::Embedded(files, id.to_string()));
                 }
             }
         }

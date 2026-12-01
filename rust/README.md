@@ -36,7 +36,42 @@ fn main() {
 }
 ```
 
-Then ship a `skills/<skill-id>/SKILL.md` directory with your tool. Users install your skill with:
+Then ship a `skills/<skill-id>/SKILL.md` directory with your tool.
+
+### Compile skills into the binary
+
+`find_skills_root` reads a directory, so it finds the skills only where that directory exists. A tool that ships as a single binary can compile its skills in and pass them as `embedded_skills`:
+
+```rust
+use skillflag::{maybe_handle_skillflag, EmbeddedFile, Options};
+
+const SKILLS: &[EmbeddedFile] = &[
+    EmbeddedFile::new(
+        "my-tool/SKILL.md",
+        include_bytes!("../skills/my-tool/SKILL.md"),
+    ),
+    EmbeddedFile::new(
+        "my-tool/references/commands.md",
+        include_bytes!("../skills/my-tool/references/commands.md"),
+    ),
+];
+
+fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    let opts = Options {
+        embedded_skills: SKILLS,
+        ..Options::default()
+    };
+    if let Some(code) = maybe_handle_skillflag(&argv, &opts) {
+        std::process::exit(code);
+    }
+    // ... your CLI ...
+}
+```
+
+Each path is `<skill-id>/<relative-path>` with forward slashes. Embedded skills are searched after `skills_roots` and before skillflag's own bundled skill, so the two can be combined. An embedded export gives files mode 0644 and directories 0755, since `include_bytes!` does not keep on-disk modes.
+
+Users install your skill with:
 
 ```bash
 your-tool --skill export <id> | skill-install --agent claude --scope repo

@@ -6,11 +6,25 @@ use std::fs;
 use std::path::Path;
 
 use skillflag::core::digest::digest_sha256;
-use skillflag::{find_skills_root, find_skills_roots, maybe_handle_skillflag, Options};
-use support::{
-    assert_tree_equal, export_tar, fixtures_root, run_producer, stdin_from, write_skill_dir,
-    TempDir,
+use skillflag::{
+    find_skills_root, find_skills_roots, maybe_handle_skillflag, EmbeddedFile, Options,
 };
+use support::{
+    assert_tree_equal, export_tar, fixtures_root, run_producer, run_producer_embedded, stdin_from,
+    write_skill_dir, TempDir,
+};
+
+const GAMMA_MD: &[u8] = b"---\nname: gamma\ndescription: Gamma test skill\n---\n\n# Gamma\n";
+
+/// Skills as a program compiles them in, listed out of order on purpose.
+const EMBEDDED: &[EmbeddedFile] = &[
+    EmbeddedFile::new("gamma/templates/hello.txt", b"hello\n"),
+    EmbeddedFile::new("gamma/SKILL.md", GAMMA_MD),
+    EmbeddedFile::new(
+        "delta/SKILL.md",
+        b"---\nname: delta\ndescription: Delta test skill\n---\n",
+    ),
+];
 
 #[cfg(unix)]
 fn disk_mode(path: &Path) -> u32 {
@@ -238,6 +252,163 @@ fn bundled_root_has_lowest_precedence() {
 }
 
 #[test]
+fn embedded_skills_are_listed_and_shown() {
+    let result = run_producer_embedded(
+        &["prog", "--skill", "list"],
+        &[],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.stdout_text(),
+        "delta\tDelta test skill\ngamma\tGamma test skill\n"
+    );
+    assert_eq!(result.stderr, "");
+
+    let result = run_producer_embedded(
+        &["prog", "--skill", "show", "gamma"],
+        &[],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(result.stdout, GAMMA_MD);
+}
+
+#[test]
+fn embedded_export_is_sorted_with_normalized_modes() {
+    let result = run_producer_embedded(
+        &["prog", "--skill", "export", "gamma"],
+        &[],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(result.code, 0, "stderr: {}", result.stderr);
+    let tar = result.stdout;
+
+    // gamma/, SKILL.md header+data, templates/, hello.txt header+data, then
+    // two zero trailer blocks.
+    assert_eq!(tar.len(), 4096);
+    assert_eq!(header_name(&tar, 0), "gamma/");
+    assert_eq!(header_name(&tar, 1), "gamma/SKILL.md");
+    assert_eq!(header_name(&tar, 3), "gamma/templates/");
+    assert_eq!(header_name(&tar, 4), "gamma/templates/hello.txt");
+    assert_eq!(&tar[2 * 512..2 * 512 + GAMMA_MD.len()], GAMMA_MD);
+    assert_eq!(&tar[5 * 512..5 * 512 + 6], b"hello\n");
+    assert!(tar[3072..].iter().all(|&b| b == 0));
+
+    for block in [0usize, 3] {
+        let mode = &tar[block * 512 + 100..block * 512 + 108];
+        assert_eq!(mode, b"000755 \0", "directory in block {block}");
+    }
+    for block in [1usize, 4] {
+        let mode = &tar[block * 512 + 100..block * 512 + 108];
+        assert_eq!(mode, b"000644 \0", "file in block {block}");
+    }
+}
+
+#[test]
+fn embedded_export_matches_the_same_skill_on_disk() {
+    let root = TempDir::new();
+    let skill = root.path().join("gamma");
+    fs::create_dir_all(skill.join("templates")).unwrap();
+    fs::write(skill.join("SKILL.md"), GAMMA_MD).unwrap();
+    fs::write(skill.join("templates").join("hello.txt"), b"hello\n").unwrap();
+    // A disk export carries the on-disk modes, so give them the normalized values.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [skill.clone(), skill.join("templates")] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for file in [skill.join("SKILL.md"), skill.join("templates/hello.txt")] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+    }
+
+    let embedded = run_producer_embedded(
+        &["prog", "--skill", "export", "gamma"],
+        &[],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(embedded.code, 0, "stderr: {}", embedded.stderr);
+    assert_eq!(embedded.stdout, export_tar(root.path(), "gamma"));
+
+    let listed = run_producer_embedded(
+        &["prog", "--skill", "list", "--json"],
+        &[],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(listed.code, 0);
+    let digest = digest_sha256(&embedded.stdout);
+    assert!(listed.stdout_text().contains(&format!(
+        "{{\"id\":\"gamma\",\"digest\":\"{digest}\",\"files\":2,\"summary\":\"Gamma test skill\"}}"
+    )));
+}
+
+#[test]
+fn embedded_root_comes_after_disk_roots_and_before_the_bundled_skill() {
+    let root = TempDir::new();
+    write_skill_dir(root.path(), "gamma", "gamma");
+    let result = run_producer_embedded(
+        &["prog", "--skill", "list"],
+        &[root.path()],
+        EMBEDDED,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.stdout_text(),
+        "delta\tDelta test skill\ngamma\tgamma skill\n"
+    );
+
+    const SHADOW: &[EmbeddedFile] = &[EmbeddedFile::new(
+        "skillflag/SKILL.md",
+        b"---\nname: skillflag\ndescription: Embedded copy\n---\n",
+    )];
+    let result = run_producer_embedded(&["prog", "--skill", "list"], &[], SHADOW, true, None, None);
+    assert_eq!(result.code, 0);
+    assert_eq!(result.stdout_text(), "skillflag\tEmbedded copy\n");
+}
+
+#[test]
+fn embedded_paths_must_stay_inside_the_skill() {
+    const ESCAPING: &[EmbeddedFile] = &[
+        EmbeddedFile::new(
+            "evil/SKILL.md",
+            b"---\nname: evil\ndescription: Evil\n---\n",
+        ),
+        EmbeddedFile::new("evil/../escape.txt", b"out"),
+    ];
+    let result = run_producer_embedded(
+        &["prog", "--skill", "export", "evil"],
+        &[],
+        ESCAPING,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.stdout.is_empty());
+    assert_eq!(result.stderr, "Invalid path in skill: evil/../escape.txt\n");
+}
+
+#[test]
 fn first_root_wins_and_lists_merge_sorted() {
     let root_a = TempDir::new();
     let root_b = TempDir::new();
@@ -362,6 +533,32 @@ fn producer_install_auto_selects_single_skill() {
     assert!(result
         .stderr
         .contains(&format!("Installed solo to {} (codex/cwd)", dest.display())));
+}
+
+#[test]
+fn producer_install_writes_an_embedded_skill() {
+    let cwd = TempDir::new();
+    let result = run_producer_embedded(
+        &[
+            "prog", "--skill", "install", "gamma", "--agent", "codex", "--scope", "cwd",
+        ],
+        &[],
+        EMBEDDED,
+        false,
+        Some(cwd.path()),
+        None,
+    );
+    assert_eq!(result.code, 0, "stderr: {}", result.stderr);
+    let dest = cwd.path().join(".codex").join("skills").join("gamma");
+    assert_eq!(fs::read(dest.join("SKILL.md")).unwrap(), GAMMA_MD);
+    assert_eq!(
+        fs::read(dest.join("templates").join("hello.txt")).unwrap(),
+        b"hello\n"
+    );
+    assert!(result.stderr.contains(&format!(
+        "Installed gamma to {} (codex/cwd)",
+        dest.display()
+    )));
 }
 
 #[test]
