@@ -13,6 +13,7 @@ use crate::core::list::{list_skills, list_skills_json};
 use crate::core::paths::{resolve_skill_dir_from_roots, resolve_skills_roots, SkillsRoot};
 use crate::core::show::skill_md_bytes;
 use crate::core::tar::build_skill_tar;
+use crate::embedded::EmbeddedFile;
 use crate::install::cli::run_install_cli_streams;
 use crate::install::install::InstallInput;
 use crate::install::resolve::SystemEnv;
@@ -27,10 +28,13 @@ pub const SKILLFLAG_SKILLS_ROOT_ENV: &str = "SKILLFLAG_SKILLS_ROOT";
 ///
 /// Streams are injectable for tests and embedders; when `None`, the process
 /// stdio is used. `skills_roots` may be empty (e.g. the standalone binary
-/// serves only the bundled skill). The bundled root, when included, is
+/// serves only the bundled skill). `embedded_skills` holds skills compiled
+/// into the embedding program, for a tool that ships as a single binary;
+/// that root comes after `skills_roots`. The bundled root, when included, is
 /// appended LAST (lowest precedence).
 pub struct Options {
     pub skills_roots: Vec<PathBuf>,
+    pub embedded_skills: &'static [EmbeddedFile],
     pub include_bundled_skill: bool,
     pub cwd: Option<PathBuf>,
     pub stdin: Option<RefCell<Box<dyn InputStream>>>,
@@ -42,6 +46,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             skills_roots: Vec::new(),
+            embedded_skills: &[],
             include_bundled_skill: true,
             cwd: None,
             stdin: None,
@@ -283,6 +288,9 @@ fn run(
         .into_iter()
         .map(SkillsRoot::Dir)
         .collect();
+    if !opts.embedded_skills.is_empty() {
+        roots.push(SkillsRoot::Embedded(opts.embedded_skills));
+    }
     if opts.include_bundled_skill {
         roots.push(SkillsRoot::Bundled);
     }

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use skillflag::install::{run_install_cli, InstallCliOptions, InstallInput};
 use skillflag::stdio::{InputStream, ReaderInput};
-use skillflag::{handle_skillflag, Options};
+use skillflag::{handle_skillflag, EmbeddedFile, Options};
 
 /// Self-cleaning unique temp directory under the system temp dir.
 pub struct TempDir {
@@ -109,10 +109,23 @@ pub fn run_producer(
     cwd: Option<&Path>,
     stdin: Option<RefCell<Box<dyn InputStream>>>,
 ) -> RunResult {
+    run_producer_embedded(argv, skills_roots, &[], include_bundled, cwd, stdin)
+}
+
+/// [`run_producer`] for a program with skills compiled into it.
+pub fn run_producer_embedded(
+    argv: &[&str],
+    skills_roots: &[&Path],
+    embedded_skills: &'static [EmbeddedFile],
+    include_bundled: bool,
+    cwd: Option<&Path>,
+    stdin: Option<RefCell<Box<dyn InputStream>>>,
+) -> RunResult {
     let stdout = SharedBuf::new();
     let stderr = SharedBuf::new();
     let opts = Options {
         skills_roots: skills_roots.iter().map(PathBuf::from).collect(),
+        embedded_skills,
         include_bundled_skill: include_bundled,
         cwd: cwd.map(PathBuf::from),
         stdin: stdin.or_else(|| Some(stdin_from(b"", false))),

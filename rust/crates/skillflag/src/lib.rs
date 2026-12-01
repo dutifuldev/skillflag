@@ -8,6 +8,7 @@
 pub mod bundled;
 pub mod core;
 pub mod dispatch;
+pub mod embedded;
 pub mod frontmatter;
 pub mod install;
 pub mod stdio;
@@ -18,3 +19,4 @@ pub use crate::dispatch::{
     handle_skillflag, maybe_handle_skillflag, standalone_options, standalone_options_from, Options,
     SKILLFLAG_HELP_TEXT, SKILLFLAG_SKILLS_ROOT_ENV,
 };
+pub use crate::embedded::EmbeddedFile;

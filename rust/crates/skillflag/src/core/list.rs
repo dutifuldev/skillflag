@@ -5,6 +5,7 @@ use crate::core::digest::digest_sha256;
 use crate::core::errors::Result;
 use crate::core::paths::{list_skill_dirs, SkillDirRef, SkillsRoot};
 use crate::core::tar::{collect_skill_entries, write_tar};
+use crate::embedded;
 use crate::frontmatter::parse_frontmatter;
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,9 @@ fn skill_md_text(dir: &SkillDirRef) -> Option<String> {
     match dir {
         SkillDirRef::Disk(path) => fs::read_to_string(path.join("SKILL.md")).ok(),
         SkillDirRef::Bundled(id) => bundled::skill_md(id).map(str::to_string),
+        SkillDirRef::Embedded(files, id) => embedded::skill_md(files, id)
+            .and_then(|content| std::str::from_utf8(content).ok())
+            .map(str::to_string),
     }
 }
 
